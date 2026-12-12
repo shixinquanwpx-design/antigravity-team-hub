@@ -422,6 +422,7 @@ export async function invokeAgent({ agent, settings, prompt, subtask, history = 
     : prompt;
 
   let content;
+  let usedModel = conn.model;
   if (conn.protocol === 'cli') {
     content = await callLocalCli(conn, fullUserPrompt, agent, settings);
   } else if (conn.protocol === 'anthropic') {
@@ -431,13 +432,25 @@ export async function invokeAgent({ agent, settings, prompt, subtask, history = 
   } else if (conn.protocol === 'webhook') {
     content = await callWebhook(conn, agent.systemPrompt, fullUserPrompt);
   } else {
-    content = await callOpenAICompatible(conn, agent.systemPrompt, fullUserPrompt, history);
+    try {
+      content = await callOpenAICompatible(conn, agent.systemPrompt, fullUserPrompt, history);
+    } catch (err) {
+      // Automatic fallback for OpenRouter aggregator if a provider times out or is temporarily unavailable
+      const fallbackModel = 'deepseek/deepseek-v4.1-flash';
+      if (conn.mode === 'aggregator' && conn.model !== fallbackModel) {
+        const fallbackConn = { ...conn, model: fallbackModel };
+        content = await callOpenAICompatible(fallbackConn, agent.systemPrompt, fullUserPrompt, history);
+        usedModel = `${fallbackModel} (自动容灾切换)`;
+      } else {
+        throw err;
+      }
+    }
   }
 
   return {
     content,
     mode: conn.mode,
-    model: conn.model,
+    model: usedModel,
     latencyMs: Date.now() - start,
   };
 }

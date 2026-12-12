@@ -345,7 +345,7 @@ export const DEFAULT_AGENTS = [
     protocol: 'openai-compatible',
     baseUrl: 'https://api.minimax.chat/v1',
     model: 'MiniMax-Text-01',
-    aggregatorModel: 'minimax/minimax-m4',
+    aggregatorModel: 'minimax/minimax-m3',
     envKey: 'MINIMAX_API_KEY',
     apiKey: '',
     enabled: true,
