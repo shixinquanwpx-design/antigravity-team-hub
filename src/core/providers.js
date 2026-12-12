@@ -1,33 +1,120 @@
 /**
  * Unified LLM & Local CLI Agent Provider Adapter.
  * Supports:
- *  - cli (local binaries such as Claude Code CLI `claude`, OpenAI `codex`, etc.)
+ *  - cli (local binaries such as Claude Code CLI `claude`, OpenAI `codex`, auto-bridged with OpenRouter if configured!)
  *  - openai-compatible (OpenAI/Codex, DeepSeek, Doubao Ark, Kimi, Qwen, xAI Grok, GLM, MiniMax, Ollama, OpenRouter, One-API, WorkBuddy)
  *  - anthropic (native /v1/messages for Claude)
  *  - gemini (native generateContent for Google Gemini)
  *  - webhook (custom HTTP POST endpoint for WorkBuddy or local automation)
  *  - demo simulation (zero-key interactive fallback so the full team works immediately)
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 function stripTrailingSlash(url) {
   return (url || '').replace(/\/+$/, '');
 }
 
+/**
+ * Build an enriched PATH & environment so macOS GUI apps (.app) and user-level
+ * npm/native installs (~/.npm-global/bin, ~/.local/bin, Homebrew, NVM) are always found.
+ */
+export function buildCliEnv(extraEnv = {}) {
+  const home = os.homedir();
+  const extraPaths = [
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.claude', 'local'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ];
+
+  // Discover latest NVM node bin if installed
+  const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+  if (fs.existsSync(nvmDir)) {
+    try {
+      const versions = fs.readdirSync(nvmDir).sort();
+      if (versions.length > 0) {
+        extraPaths.push(path.join(nvmDir, versions[versions.length - 1], 'bin'));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const currentPath = process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin';
+  const mergedPath = [...extraPaths, ...currentPath.split(path.delimiter)]
+    .filter(Boolean)
+    .filter((v, i, arr) => arr.indexOf(v) === i)
+    .join(path.delimiter);
+
+  return {
+    ...process.env,
+    PATH: mergedPath,
+    ...extraEnv,
+  };
+}
+
 const cliAvailabilityCache = new Map();
 
 export function isCliInstalled(command) {
   if (!command) return false;
-  if (cliAvailabilityCache.has(command)) return cliAvailabilityCache.get(command);
+  if (cliAvailabilityCache.get(command) === true) return true;
   const checker = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(checker, [command], { stdio: 'ignore' });
+  const result = spawnSync(checker, [command], {
+    stdio: 'ignore',
+    env: buildCliEnv(),
+  });
   const installed = result.status === 0;
-  cliAvailabilityCache.set(command, installed);
+  if (installed) {
+    cliAvailabilityCache.set(command, true);
+  }
   return installed;
 }
 
 export function clearCliCache() {
   cliAvailabilityCache.clear();
+}
+
+/**
+ * Ensure ~/.codex/config.toml has OpenRouter provider configured when user uses OpenRouter
+ * and has not logged into a direct OpenAI/ChatGPT Codex account.
+ */
+export function ensureCodexOpenRouterConfig() {
+  const home = os.homedir();
+  const codexDir = path.join(home, '.codex');
+  const authFile = path.join(codexDir, 'auth.json');
+  const configFile = path.join(codexDir, 'config.toml');
+
+  // Respect existing official ChatGPT login if present
+  if (fs.existsSync(authFile)) return false;
+
+  const marker = '# Managed by Antigravity Team Hub (OpenRouter Bridge)';
+  if (fs.existsSync(configFile)) {
+    const existing = fs.readFileSync(configFile, 'utf8');
+    if (!existing.includes(marker)) {
+      // Respect user's custom config.toml
+      return existing.includes('openrouter');
+    }
+  }
+
+  fs.mkdirSync(codexDir, { recursive: true });
+  const toml = `${marker}
+model_provider = "openrouter"
+model = "openai/gpt-4.1"
+
+[model_providers.openrouter]
+name = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+
+[model_providers.openrouter.auth]
+command = "sh"
+args = ["-c", "echo $OPENROUTER_API_KEY"]
+`;
+  fs.writeFileSync(configFile, toml, 'utf8');
+  return true;
 }
 
 /**
@@ -83,12 +170,49 @@ export function resolveConnection(agent, settings) {
   return { mode: 'demo' };
 }
 
-function callLocalCli(conn, prompt) {
+function callLocalCli(conn, prompt, agent, settings) {
   return new Promise((resolve, reject) => {
-    const args = conn.cliArgs.map((arg) => arg.replace(/\{\{prompt\}\}/g, prompt));
+    let rawArgs = [...conn.cliArgs];
+    // Guarantee non-interactive git-repo bypass for codex exec
+    if (conn.cliCommand === 'codex' && rawArgs[0] === 'exec' && !rawArgs.includes('--skip-git-repo-check')) {
+      rawArgs.splice(1, 0, '--skip-git-repo-check');
+    }
+    const args = rawArgs.map((arg) => arg.replace(/\{\{prompt\}\}/g, prompt));
+
+    const orKey =
+      settings?.aggregatorEnabled &&
+      settings?.aggregatorApiKey &&
+      (settings.aggregatorBaseUrl || '').includes('openrouter.ai')
+        ? settings.aggregatorApiKey
+        : agent?.apiKey?.startsWith('sk-or-')
+          ? agent.apiKey
+          : '';
+
+    const extraEnv = {};
+    if (conn.cliCommand === 'claude') {
+      if (agent?.apiKey && !agent.apiKey.startsWith('sk-or-')) {
+        extraEnv.ANTHROPIC_API_KEY = agent.apiKey;
+      } else if (orKey) {
+        // Official OpenRouter Anthropic Skin bridge — zero separate Claude login needed!
+        extraEnv.OPENROUTER_API_KEY = orKey;
+        extraEnv.ANTHROPIC_BASE_URL = 'https://openrouter.ai/api';
+        extraEnv.ANTHROPIC_AUTH_TOKEN = orKey;
+        extraEnv.ANTHROPIC_API_KEY = '';
+      }
+    } else if (conn.cliCommand === 'codex') {
+      if (agent?.apiKey && !agent.apiKey.startsWith('sk-or-')) {
+        extraEnv.CODEX_API_KEY = agent.apiKey;
+        extraEnv.OPENAI_API_KEY = agent.apiKey;
+      } else if (orKey) {
+        ensureCodexOpenRouterConfig();
+        extraEnv.OPENROUTER_API_KEY = orKey;
+      }
+    }
+
     const child = spawn(conn.cliCommand, args, {
       cwd: process.cwd(),
-      env: process.env,
+      env: buildCliEnv(extraEnv),
+      stdio: ['ignore', 'pipe', 'pipe'],
       shell: false,
     });
 
@@ -115,7 +239,7 @@ function callLocalCli(conn, prompt) {
       if (code === 0 && output) {
         resolve(output);
       } else {
-        reject(new Error(`本机 CLI (${conn.cliCommand}) 退出码 ${code}: ${output.slice(0, 300)}`));
+        reject(new Error(`本机 CLI (${conn.cliCommand}) 退出码 ${code}: ${output.slice(0, 360)}`));
       }
     });
   });
@@ -252,28 +376,14 @@ function buildDemoResponse(agent, task, subtask, conn) {
   const shortTask = focus.length > 68 ? `${focus.slice(0, 68)}…` : focus;
 
   if (conn?.cliMissing) {
-    return `**${agent.name}（本机 CLI 代理）**\n\n收到任务「${shortTask}」。在你的本机安装 \`${conn.cliCommand}\` 后，反重力会直接通过子进程调用本机 CLI 读写仓库代码与执行命令。\n\n- **一键安装**：\`${conn.installHint || `安装 ${conn.cliCommand}`}\`\n- **当前环境**：未检测到 \`${conn.cliCommand}\` 命令，已自动降级为演示模式。\n\n> 💡 当你在自己电脑拉取本仓库并安装 \`${conn.cliCommand}\` 后，无需填任何 API Key，系统会自动识别为「本机 CLI 就绪」并真机执行！`;
+    return `**${agent.name}（本机 CLI 代理）**\n\n收到任务「${shortTask}」。当前本机尚未安装 \`${conn.cliCommand}\` 命令，可点击左侧「⚡ 一键安装本机 CLI」按钮自动完成安装，并直接复用你的 OpenRouter 密钥免登录激活！`;
   }
 
   const templates = {
     claude: `**架构与方案视角（Claude）**\n\n针对「${shortTask}」，建议采用「分层解耦 + 渐进演进」的设计思路：\n1. **核心边界**：先把输入路由、业务编排与模型调用三层解耦，避免后续替换模型或新增通道时牵一发而动全身。\n2. **质量与风控**：对关键输出建立结构化 Schema 校验与失败回退机制。\n3. **体验取舍**：首版聚焦 80% 高频场景，把交互延迟和信息密度做到极致。\n\n> 💡 当前为演示模式：在「配置中心」填入 Anthropic API Key 或开启 OpenRouter 聚合后，将切换为 Claude 真模型实时深度回复。`,
-
-    codex: `**工程实现视角（Codex / GPT）**\n\n围绕「${shortTask}」，我已整理好可直接落地的工程路径：\n- **接口抽象**：统一封装 \`dispatch(agentId, prompt)\` 适配器，兼容 OpenAI / Anthropic / Gemini / 本机 CLI 协议。\n- **并发调度**：使用 \`Promise.allSettled\` 并行派发子任务，配合 SSE 流式回传，单点超时不阻塞整组输出。\n- **自动化脚本**：可同步生成 CLI 指令，方便后续接入本机定时任务或 CI/CD。\n\n> 💡 当前为演示模式：填入 OpenAI API Key 后，Codex 将为你输出完整可运行代码与精确 Debug 方案。`,
-
-    deepseek: `**深度推理与成本优化视角（DeepSeek）**\n\n对「${shortTask}」做逻辑拆解与 ROI 评估：\n1. **瓶颈识别**：多智能体协作的主要损耗在于上下文膨胀与重复 Token 消耗，建议只把精简后的子任务上下文分发给下游专家。\n2. **模型路由策略**：日常分类与高频推理交给高性价比模型，复杂架构或长文精修再调用旗舰模型，整体成本可压缩 60%+。\n3. **边界校验**：建议补充超时熔断与重试退避策略。\n\n> 💡 当前为演示模式：填入 DeepSeek API Key 后即可启用真机深度推理。`,
-
-    doubao: `**国内生态与实用落地视角（豆包 Doubao）**\n\n结合国内日常使用习惯来看「${shortTask}」：\n- **上手门槛**：尽量做到「打开就能聊、点名就能用」，减少复杂术语，把常用工作流做成一键按钮。\n- **国内网络友好**：把 DeepSeek、豆包、Kimi、千问办公、智谱 GLM 放在直连分组，国内环境无需额外折腾网络即可稳定响应。\n- **内容表达**：对外展示或团队同步时，建议用「结论先行 + 三点行动建议」的节奏，阅读体验最好。\n\n> 💡 当前为演示模式：填入火山引擎 Ark API Key 后即可真连豆包大模型。`,
-
-    kimi: `**长文梳理与知识提炼视角（Kimi）**\n\n针对「${shortTask}」，我已按信息结构做初步归档：\n- **核心目标**：减少跨平台切换成本，把多智能体能力收拢到单一工作台。\n- **关键参考维度**：能力互补（本机 CLI + 海外强架构 + 国内强中文办公）、统一记忆沉淀、低门槛配置。\n- **后续资料建议**：如果你有 PDF、会议记录或长篇需求文档，随时粘贴进来由我统一提炼关键指标。\n\n> 💡 当前为演示模式：填入 Moonshot API Key 后即可开启 128K 超长文本真连分析。`,
-
-    'qwen-office': `**办公交付物视角（千问办公 Qwen）**\n\n针对「${shortTask}」，已为你预置一套可直接拿去汇报/落地的办公骨架：\n- **一页纸摘要**：背景痛点 → 解决方案 → 阶段里程碑 → 预期提效指标。\n- **PPT 建议结构**：P1 痛点洞察 / P2 多智能体分工矩阵 / P3 核心工作流演示 / P4 落地排期。\n- **周报/邮件口径**：可直接提炼成 3 条量化进展与下周计划。\n\n> 💡 当前为演示模式：填入通义百炼 DashScope API Key 后，千问办公将直接生成完整办公文档与表格公式。`,
-
-    gemini: `**多模态与全球视野研究视角（Gemini）**\n\n从全球多智能体协同趋势来看「${shortTask}」：\n1. **范式演进**：行业正从「单模型对话」转向「总控 Agent + 专精 Sub-Agents + 本机 CLI」的混合编排架构。\n2. **多模态协同**：后续可扩展图片、截图、文档附件上传，由我负责跨模态信息提取，再交给编码或办公专家继续加工。\n3. **全局整合**：适合将海外最新技术资料与国内实战场景交叉印证。\n\n> 💡 当前为演示模式：填入 Google Gemini API Key 后即可激活真连研究能力。`,
-
-    grok: `**第一性原理与前沿洞察（Grok / xAI）**\n\n剥离表面需求，看「${shortTask}」的第一性原理：\n- 你真正缺的不是「更多聊天窗口」，而是一个**单一决策入口 + 并行执行矩阵**。\n- 不要让所有模型同时输出千篇一律的废话——强制每个 Agent 只在自己最锋利的象限发声，由反重力老大做最终拍板与去重。\n- 接通 Claude Code CLI 与 Codex CLI 后，团队就真正从「问答」跨入「本机接管执行」阶段。\n\n> 💡 当前为演示模式：填入 xAI API Key 后，Grok 将带来实时犀利的前沿推演。`,
-
-    workbuddy: `**职场执行与行动清单（WorkBuddy）**\n\n把「${shortTask}」立刻拆解为可勾选的落地 Todo：\n- [ ] **Step 1**：从 GitHub 一键拉取本仓库到你的本机，运行 \`npm start\` 启动本地工作台。\n- [ ] **Step 2**：在「配置中心」填入 1–2 个 API Key（或安装本机 Claude Code / Codex CLI）。\n- [ ] **Step 3**：在反重力桌面应用左侧绑定本仓库为项目，以后点开即用。\n\n> 💡 当前为演示模式：配置 WorkBuddy API 或 Webhook 后，可进一步联动日程、待办与跨应用办公协同。`,
-
+    codex: `**工程实现视角（Codex / GPT）**\n\n围绕「${shortTask}」，我已整理好可直接落地的工程路径：\n- **接口抽象**：统一封装 \`dispatch(agentId, prompt)\` 适配器，兼容 OpenAI / Anthropic / Gemini / 本机 CLI 协议。\n- **并发调度**：使用 \`Promise.allSettled\` 并行派发子任务，配合 SSE 流式回传，单点超时不阻塞整组输出。\n\n> 💡 当前为演示模式：填入 OpenAI API Key 后，Codex 将为你输出完整可运行代码与精确 Debug 方案。`,
+    deepseek: `**深度推理与成本优化视角（DeepSeek）**\n\n对「${shortTask}」做逻辑拆解与 ROI 评估：\n1. **瓶颈识别**：多智能体协作的主要损耗在于上下文膨胀与重复 Token 消耗，建议只把精简后的子任务上下文分发给下游专家。\n2. **模型路由策略**：日常分类与高频推理交给高性价比模型，复杂架构或长文精修再调用旗舰模型。\n\n> 💡 当前为演示模式：填入 DeepSeek API Key 后即可启用真机深度推理。`,
+    doubao: `**国内生态与实用落地视角（豆包 Doubao）**\n\n结合国内日常使用习惯来看「${shortTask}」：\n- **上手门槛**：尽量做到「打开就能聊、点名就能用」，减少复杂术语。\n- **国内网络友好**：填入火山引擎 Ark API Key 后即可真连豆包大模型。`,
     ollama: `**本机隐私离线推理（Ollama）**\n\n针对「${shortTask}」，涉及公司内部数据、合同或私有代码时，可以指定由我在你本机离线完成推理，零 API 费用且数据完全不出本地。\n\n> 💡 启动本机 \`ollama serve\` 并在配置中心把 API Key 填为 \`ollama\` 即可真连本机模型。`,
   };
 
@@ -313,7 +423,7 @@ export async function invokeAgent({ agent, settings, prompt, subtask, history = 
 
   let content;
   if (conn.protocol === 'cli') {
-    content = await callLocalCli(conn, fullUserPrompt);
+    content = await callLocalCli(conn, fullUserPrompt, agent, settings);
   } else if (conn.protocol === 'anthropic') {
     content = await callAnthropic(conn, agent.systemPrompt, fullUserPrompt, history);
   } else if (conn.protocol === 'gemini') {

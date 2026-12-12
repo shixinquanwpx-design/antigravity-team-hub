@@ -196,9 +196,18 @@ function renderRoster() {
     .map((g) => {
       const members = state.agents.filter((a) => a.group === g.key);
       if (members.length === 0) return '';
+      const needsCliInstall =
+        g.key === 'local' && members.some((a) => a.protocol === 'cli' && a.cliMissing);
       return `
         <div class="roster-group">
-          <div class="roster-group-title">${g.title}</div>
+          <div class="roster-group-header">
+            <div class="roster-group-title">${g.title}</div>
+            ${
+              needsCliInstall
+                ? `<button class="cli-install-btn" id="autoInstallCliBtn" type="button">⚡ 一键激活 CLI</button>`
+                : ''
+            }
+          </div>
           ${members
             .map((a) => {
               const isSelected = state.selectedTargetIds.includes(a.id);
@@ -222,6 +231,26 @@ function renderRoster() {
         </div>`;
     })
     .join('');
+
+  const installBtn = $('autoInstallCliBtn');
+  if (installBtn) {
+    installBtn.addEventListener('click', async () => {
+      installBtn.disabled = true;
+      installBtn.textContent = '⏳ 正在自动安装…';
+      showToast('正在后台安装 Claude Code 与 Codex CLI（约 20–40 秒），请稍候…');
+      try {
+        const res = await api('/api/cli/install', { method: 'POST', body: JSON.stringify({}) });
+        state.settings = res.settings;
+        state.agents = res.agents;
+        renderRoster();
+        showToast('✅ ClaudeCLI 与 CodexCLI 已自动安装并接入 OpenRouter！');
+      } catch (err) {
+        installBtn.disabled = false;
+        installBtn.textContent = '⚡ 一键激活 CLI';
+        showToast(err.message);
+      }
+    });
+  }
 
   container.querySelectorAll('.agent-row').forEach((row) => {
     row.addEventListener('click', (e) => {

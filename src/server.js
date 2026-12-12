@@ -1,7 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PRESET_WORKFLOWS } from './config/agents.js';
 import {
@@ -14,7 +16,7 @@ import {
   createSessionObject,
 } from './core/storage.js';
 import { runOrchestration } from './core/orchestrator.js';
-import { invokeAgent } from './core/providers.js';
+import { invokeAgent, buildCliEnv, clearCliCache, ensureCodexOpenRouterConfig } from './core/providers.js';
 
 loadDotEnv();
 
@@ -219,6 +221,7 @@ const server = http.createServer(async (req, res) => {
     const testMatch = pathname.match(/^\/api\/agents\/([^/]+)\/test$/);
     if (method === 'POST' && testMatch) {
       const agentId = decodeURIComponent(testMatch[1]);
+      clearCliCache();
       const config = loadConfig();
       const agent = config.agents.find((a) => a.id === agentId);
       if (!agent) return sendJson(res, 404, { error: '未找到智能体' });
@@ -233,6 +236,41 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: err.message });
       }
+    }
+
+    // One-click automatic local CLI installation (Claude Code CLI & Codex CLI)
+    if (method === 'POST' && pathname === '/api/cli/install') {
+      const prefixDir = path.join(os.homedir(), '.npm-global');
+      fs.mkdirSync(prefixDir, { recursive: true });
+      const installResult = await new Promise((resolve) => {
+        const child = spawn(
+          'npm',
+          ['install', '--prefix', prefixDir, '-g', '@anthropic-ai/claude-code', '@openai/codex'],
+          { env: buildCliEnv(), stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        let log = '';
+        child.stdout.on('data', (d) => (log += d.toString('utf8')));
+        child.stderr.on('data', (d) => (log += d.toString('utf8')));
+        child.on('error', (err) => resolve({ ok: false, error: err.message }));
+        child.on('close', (code) =>
+          code === 0 ? resolve({ ok: true, log }) : resolve({ ok: false, error: log.slice(-400) || `退出码 ${code}` })
+        );
+      });
+
+      if (!installResult.ok) {
+        return sendJson(res, 500, { error: `安装失败：${installResult.error}` });
+      }
+
+      clearCliCache();
+      const config = loadConfig();
+      if (
+        config.settings?.aggregatorEnabled &&
+        config.settings?.aggregatorApiKey &&
+        (config.settings.aggregatorBaseUrl || '').includes('openrouter.ai')
+      ) {
+        ensureCodexOpenRouterConfig();
+      }
+      return sendJson(res, 200, { ok: true, ...getSanitizedConfig(config) });
     }
 
     // Sessions CRUD

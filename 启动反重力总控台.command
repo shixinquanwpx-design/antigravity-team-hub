@@ -8,7 +8,7 @@ URL="http://localhost:${PORT}"
 LOG_FILE="$REPO_DIR/data/server.log"
 PID_FILE="$REPO_DIR/data/server.pid"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)/bin:$PATH"
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)/bin:$PATH"
 
 if ! command -v node >/dev/null 2>&1; then
   osascript -e 'display dialog "未检测到 Node.js，请先安装 Node.js 18+（https://nodejs.org 或运行 brew install node）后再启动。" buttons {"好"} default button 1 with title "反重力总控台"'
