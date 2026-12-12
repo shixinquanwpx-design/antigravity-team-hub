@@ -103,7 +103,7 @@ export function ensureCodexOpenRouterConfig() {
   fs.mkdirSync(codexDir, { recursive: true });
   const toml = `${marker}
 model_provider = "openrouter"
-model = "openai/gpt-4.1"
+model = "openai/gpt-6.2-sol"
 
 [model_providers.openrouter]
 name = "openrouter"

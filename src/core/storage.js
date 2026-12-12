@@ -73,12 +73,35 @@ export function loadConfig() {
     // Merge any newly introduced default agents without clobbering user edits
     const savedMap = new Map((saved.agents || []).map((a) => [a.id, a]));
     const mergedAgents = [];
+    const RETIRED_OPENROUTER_SLUGS = new Set([
+      'google/gemini-2.5-pro',
+      'anthropic/claude-sonnet-4',
+      'openai/gpt-4.1',
+      'x-ai/grok-3',
+      'deepseek/deepseek-r1',
+      'moonshotai/kimi-k2',
+      'qwen/qwen-max',
+      'z-ai/glm-4.5',
+      'minimax/minimax-01',
+    ]);
+    let migrated = false;
     for (const def of defaults.agents) {
       if (savedMap.has(def.id)) {
         const existing = savedMap.get(def.id);
+        const nextAggModel =
+          !existing.aggregatorModel || RETIRED_OPENROUTER_SLUGS.has(existing.aggregatorModel)
+            ? def.aggregatorModel
+            : existing.aggregatorModel;
+        const nextModel =
+          RETIRED_OPENROUTER_SLUGS.has(existing.model) ? def.model : existing.model;
+        if (nextAggModel !== existing.aggregatorModel || nextModel !== existing.model) {
+          migrated = true;
+        }
         mergedAgents.push({
           ...def,
           ...existing,
+          model: nextModel,
+          aggregatorModel: nextAggModel,
           apiKey: existing.apiKey || (def.envKey && process.env[def.envKey]) || '',
         });
         savedMap.delete(def.id);
@@ -90,10 +113,12 @@ export function loadConfig() {
     for (const custom of savedMap.values()) {
       mergedAgents.push(custom);
     }
-    return {
+    const mergedConfig = {
       settings: { ...defaults.settings, ...(saved.settings || {}) },
       agents: mergedAgents,
     };
+    if (migrated) saveConfig(mergedConfig);
+    return mergedConfig;
   } catch {
     return defaultConfig();
   }
