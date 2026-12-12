@@ -83,6 +83,7 @@ export function loadConfig() {
       'qwen/qwen-max',
       'z-ai/glm-4.5',
       'minimax/minimax-01',
+      'bytedance-seed/seed-2-1-turbo',
     ]);
     let migrated = false;
     for (const def of defaults.agents) {

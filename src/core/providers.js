@@ -271,7 +271,7 @@ async function callOpenAICompatible(conn, systemPrompt, userPrompt, history = []
       messages,
       temperature: 0.6,
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(120000),
   });
 
   if (!res.ok) {
@@ -305,7 +305,7 @@ async function callAnthropic(conn, systemPrompt, userPrompt, history = []) {
       system: systemPrompt || undefined,
       messages,
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(120000),
   });
 
   if (!res.ok) {

@@ -230,7 +230,7 @@ export const DEFAULT_AGENTS = [
     protocol: 'openai-compatible',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     model: 'doubao-1-5-pro-32k-250115',
-    aggregatorModel: 'bytedance-seed/seed-2-1-turbo',
+    aggregatorModel: 'bytedance-seed/seed-2.0-mini',
     envKey: 'DOUBAO_API_KEY',
     apiKey: '',
     enabled: true,
