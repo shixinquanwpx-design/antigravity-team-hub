@@ -1,0 +1,31 @@
+{
+  "name": "antigravity-team-hub",
+  "version": "1.0.0",
+  "description": "反重力多智能体总控台 — 统一调度 Antigravity、Claude、Codex、DeepSeek、豆包、Kimi、千问办公、Gemini、Grok(xAI)、WorkBuddy 的群聊工作台与 CLI 引擎",
+  "type": "module",
+  "main": "src/server.js",
+  "bin": {
+    "ag-team": "./bin/ag-team.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "cli": "node bin/ag-team.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "multi-agent",
+    "antigravity",
+    "claude",
+    "codex",
+    "deepseek",
+    "doubao",
+    "kimi",
+    "qwen",
+    "gemini",
+    "grok",
+    "workbuddy"
+  ]
+}
